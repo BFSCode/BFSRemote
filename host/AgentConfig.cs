@@ -2,15 +2,28 @@ using System.Text.Json;
 
 namespace BFSRemote.Host;
 
+public sealed class MeshPeer
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 8787;
+    public string Token { get; set; } = "";
+    public string LastSeenAt { get; set; } = "";
+}
+
 /// <summary>
-/// Runtime configuration persisted to disk so the upload folder and token
-/// survive restarts.
+/// Runtime configuration persisted to disk so the upload folder, token,
+/// and paired mesh peers survive restarts.
 /// </summary>
 public sealed class AgentConfig
 {
     public string Token { get; set; } = "";
     public int Port { get; set; } = 8787;
     public string UploadDir { get; set; } = "";
+    public List<MeshPeer> Peers { get; set; } = new();
+
 
     private static readonly string ConfigPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

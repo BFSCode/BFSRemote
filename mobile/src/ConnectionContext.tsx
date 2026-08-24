@@ -257,6 +257,10 @@ export const ConnectionProvider: React.FC<{ children: React.ReactNode }> = ({
       setInfo(resolved.agentInfo);
       await persistSavedDevices(nextDevices);
       await AsyncStorage.setItem(LAST_DEVICE_ID_KEY, savedDevice.id);
+
+      // Sincroniza a malha de dispositivos com o host conectado
+      new AgentClient(resolved.connection).syncPeers(nextDevices).catch(() => {});
+
       return { ok: true };
     } catch (e) {
       const message = e instanceof Error ? e.message : "Falha ao conectar";

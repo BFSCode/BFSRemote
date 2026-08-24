@@ -9,6 +9,7 @@ private struct PairingInfo {
     let host: String
     let port: Int
     let token: String
+    let uploadDir: String
 
     var connectionString: String {
         "bfsremote://\(token)@\(host):\(port)"
@@ -23,22 +24,110 @@ private struct PairingInfo {
     }
 }
 
-private final class PairingWindowController: NSWindowController {
+private struct MeshPeerItem: Codable {
+    let id: String?
+    let name: String?
+    let platform: String?
+    let host: String?
+    let port: Int?
+    let token: String?
+    let lastSeenAt: String?
+    let isOnline: Bool?
+}
+
+private struct PeersApiResponse: Codable {
+    let peers: [MeshPeerItem]?
+}
+
+private final class DragDropZoneView: NSView {
+    var onFilesDropped: (([URL]) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.borderWidth = 2
+        layer?.borderColor = NSColor.separatorColor.cgColor
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        guard let pasteboard = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] else {
+            return false
+        }
+        let fileURLs = pasteboard.filter { $0.isFileURL }
+        if !fileURLs.isEmpty {
+            onFilesDropped?(fileURLs)
+            return true
+        }
+        return false
+    }
+}
+
+private final class DashboardWindowController: NSWindowController {
     private let loadInfo: () -> PairingInfo?
-    private let qrImageView = NSImageView()
-    private let machineField = PairingWindowController.makeValueField(fontSize: 15, bold: true)
-    private let addressField = PairingWindowController.makeValueField(fontSize: 13)
-    private let tokenField = PairingWindowController.makeValueField(fontSize: 13)
-    private let connectionField = PairingWindowController.makeValueField(fontSize: 13)
-    private let androidField = PairingWindowController.makeValueField(fontSize: 12)
-    private let iosField = PairingWindowController.makeValueField(fontSize: 12)
-    private let statusField = PairingWindowController.makeLabel(fontSize: 12, color: .secondaryLabelColor)
     private var currentInfo: PairingInfo?
+    private var peers: [MeshPeerItem] = []
+
+    // UI Elements
+    private let segmentedControl = NSSegmentedControl(labels: ["🌐 Dispositivos", "📁 Transferência", "🔑 Pareamento"], trackingMode: .selectOne, target: nil, action: nil)
+    private let headerTitle = NSTextField(labelWithString: "BFS Remote")
+    private let headerSubtitle = NSTextField(labelWithString: "Conectando...")
+    private let tabContainer = NSView()
+
+    // Views for tabs
+    private let devicesView = NSView()
+    private let transferView = NSView()
+    private let pairingView = NSView()
+
+    // Devices tab views
+    private let devicesStack = NSStackView()
+
+    // Transfer tab views
+    private let targetPeerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let transferDropZone = DragDropZoneView()
+    private let transferProgressBar = NSProgressIndicator()
+    private let transferStatusLabel = NSTextField(labelWithString: "Arraste arquivos ou clique no botão abaixo para transferir.")
+
+    // Pairing tab views
+    private let qrImageView = NSImageView()
+    private let machineField = DashboardWindowController.makeValueField(fontSize: 14, bold: true)
+    private let addressField = DashboardWindowController.makeValueField(fontSize: 13)
+    private let tokenField = DashboardWindowController.makeValueField(fontSize: 13)
+    private let connectionField = DashboardWindowController.makeValueField(fontSize: 13)
+    private let androidField = DashboardWindowController.makeValueField(fontSize: 12)
+    private let iosField = DashboardWindowController.makeValueField(fontSize: 12)
+    private let pairingStatusField = DashboardWindowController.makeLabel(fontSize: 12, color: .secondaryLabelColor)
 
     init(loadInfo: @escaping () -> PairingInfo?) {
         self.loadInfo = loadInfo
         super.init(window: nil)
         self.window = buildWindow()
+        segmentedControl.target = self
+        segmentedControl.action = #selector(tabChanged(_:))
         refresh(nil)
     }
 
@@ -54,21 +143,24 @@ private final class PairingWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc private func tabChanged(_ sender: NSSegmentedControl) {
+        let index = sender.selectedSegment
+        devicesView.isHidden = index != 0
+        transferView.isHidden = index != 1
+        pairingView.isHidden = index != 2
+    }
+
     @objc private func refresh(_ sender: Any?) {
         guard let info = loadInfo() else {
-            statusField.stringValue = "Nao foi possivel carregar o token do agente."
-            qrImageView.image = nil
-            machineField.stringValue = "BFS Remote"
-            addressField.stringValue = "AgentConfig nao encontrado"
-            tokenField.stringValue = ""
-            connectionField.stringValue = ""
-            androidField.stringValue = ""
-            iosField.stringValue = ""
+            headerSubtitle.stringValue = "Agente local indisponível"
             currentInfo = nil
             return
         }
 
         currentInfo = info
+        headerSubtitle.stringValue = "💻 \(info.machineName) • \(info.host):\(info.port) • 🟢 Ativo"
+
+        // Update Pairing tab
         machineField.stringValue = info.machineName
         addressField.stringValue = "\(info.host):\(info.port)"
         tokenField.stringValue = info.token
@@ -76,7 +168,322 @@ private final class PairingWindowController: NSWindowController {
         androidField.stringValue = info.androidConnectionString
         iosField.stringValue = info.iosConnectionString
         qrImageView.image = makeQrImage(from: info.connectionString)
-        statusField.stringValue = "Escaneie este QR no celular ou copie a connection string."
+        pairingStatusField.stringValue = "Escaneie no celular ou copie a connection string."
+
+        fetchPeers()
+    }
+
+    private func fetchPeers() {
+        guard let info = currentInfo, let url = URL(string: "http://127.0.0.1:\(info.port)/api/peers") else { return }
+        var request = URLRequest(url: url)
+        request.setValue(info.token, forHTTPHeaderField: "X-Auth-Token")
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            guard let self = self, let data = data, error == nil else { return }
+            do {
+                let res = try JSONDecoder().decode(PeersApiResponse.self, from: data)
+                DispatchQueue.main.async {
+                    self.peers = res.peers ?? []
+                    self.updateDevicesList()
+                    self.updateTargetPopup()
+                }
+            } catch {
+                print("[BFS] Erro ao decodificar peers: \(error)")
+            }
+        }.resume()
+    }
+
+    private func updateDevicesList() {
+        devicesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        // Card do Host Local
+        if let info = currentInfo {
+            let localCard = makeDeviceCard(
+                icon: "💻",
+                title: "\(info.machineName) (Este Mac)",
+                subtitle: "\(info.host):\(info.port)",
+                statusText: "🟢 Ativo (Local)",
+                statusColor: .systemGreen,
+                onSend: nil,
+                onDelete: nil
+            )
+            devicesStack.addArrangedSubview(localCard)
+        }
+
+        // Cards dos Peers Conectados
+        if peers.isEmpty {
+            let emptyLabel = DashboardWindowController.makeLabel(
+                fontSize: 13,
+                color: .secondaryLabelColor
+            )
+            emptyLabel.alignment = .center
+            emptyLabel.stringValue = "Nenhum outro computador conectado na malha.\nAo conectar seu celular ao Windows e ao Mac, eles aparecerão aqui automaticamente!"
+            devicesStack.addArrangedSubview(emptyLabel)
+        } else {
+            for peer in peers {
+                let name = peer.name ?? "Computador"
+                let host = peer.host ?? ""
+                let port = peer.port ?? 8787
+                let token = peer.token ?? ""
+                let isOnline = peer.isOnline ?? false
+                let icon = peer.platform?.lowercased() == "windows" ? "🖥️" : (peer.platform?.lowercased() == "mac" ? "💻" : "📱")
+
+                let card = makeDeviceCard(
+                    icon: icon,
+                    title: name,
+                    subtitle: "\(host):\(port)",
+                    statusText: isOnline ? "🟢 Online" : "🔴 Offline",
+                    statusColor: isOnline ? .systemGreen : .systemRed,
+                    onSend: { [weak self] in
+                        self?.promptSendFileToPeer(host: host, port: port, token: token, peerName: name)
+                    },
+                    onDelete: nil
+                )
+                devicesStack.addArrangedSubview(card)
+            }
+        }
+    }
+
+    private func updateTargetPopup() {
+        targetPeerPopup.removeAllItems()
+        if peers.isEmpty {
+            targetPeerPopup.addItem(withTitle: "Nenhum dispositivo disponível")
+            targetPeerPopup.isEnabled = false
+        } else {
+            targetPeerPopup.isEnabled = true
+            for peer in peers {
+                let icon = peer.platform?.lowercased() == "windows" ? "🖥️" : "💻"
+                let title = "\(icon) \(peer.name ?? "Dispositivo") (\(peer.host ?? ""))"
+                targetPeerPopup.addItem(withTitle: title)
+            }
+        }
+    }
+
+    private func promptSendFileToPeer(host: String, port: Int, token: String, peerName: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Enviar para \(peerName)"
+
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                uploadFile(url: url, targetHost: host, targetPort: port, targetToken: token, peerName: peerName)
+            }
+        }
+    }
+
+    @objc private func chooseFilesForTransfer() {
+        guard let selectedPeer = getSelectedPeer() else {
+            showAlert(title: "Nenhum destino", message: "Conecte-se a outro computador primeiro para transferir arquivos.")
+            return
+        }
+        let host = selectedPeer.host ?? ""
+        let port = selectedPeer.port ?? 8787
+        let token = selectedPeer.token ?? ""
+        let name = selectedPeer.name ?? "Computador"
+
+        promptSendFileToPeer(host: host, port: port, token: token, peerName: name)
+    }
+
+    private func getSelectedPeer() -> MeshPeerItem? {
+        let index = targetPeerPopup.indexOfSelectedItem
+        guard index >= 0 && index < peers.count else { return nil }
+        return peers[index]
+    }
+
+    private func uploadFile(url: URL, targetHost: String, targetPort: Int, targetToken: String, peerName: String) {
+        let fileName = url.lastPathComponent
+        transferProgressBar.isHidden = false
+        transferProgressBar.isIndeterminate = true
+        transferProgressBar.startAnimation(nil)
+        transferStatusLabel.stringValue = "Enviando '\(fileName)' para \(peerName)..."
+
+        guard let uploadUrl = URL(string: "http://\(targetHost):\(targetPort)/api/files/upload") else {
+            transferStatusLabel.stringValue = "Erro: URL do destino inválida."
+            transferProgressBar.stopAnimation(nil)
+            transferProgressBar.isHidden = true
+            return
+        }
+
+        guard let fileData = try? Data(contentsOf: url) else {
+            transferStatusLabel.stringValue = "Erro ao ler arquivo local."
+            transferProgressBar.stopAnimation(nil)
+            transferProgressBar.isHidden = true
+            return
+        }
+
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: uploadUrl)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(targetToken, forHTTPHeaderField: "X-Auth-Token")
+
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+        body.append(fileData)
+        body.append("\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+
+        let task = URLSession.shared.uploadTask(with: request, from: body) { [weak self] _, response, error in
+            DispatchQueue.main.async {
+                self?.transferProgressBar.stopAnimation(nil)
+                self?.transferProgressBar.isHidden = true
+
+                if let error = error {
+                    self?.transferStatusLabel.stringValue = "Falha no envio: \(error.localizedDescription)"
+                    self?.showAlert(title: "Falha na transferência", message: "Não foi possível enviar o arquivo: \(error.localizedDescription)")
+                    return
+                }
+
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    self?.transferStatusLabel.stringValue = "✅ Arquivo '\(fileName)' enviado com sucesso para \(peerName)!"
+                } else {
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    self?.transferStatusLabel.stringValue = "Falha no envio (HTTP \(code))."
+                }
+            }
+        }
+        task.resume()
+    }
+
+    private func makeDeviceCard(
+        icon: String,
+        title: String,
+        subtitle: String,
+        statusText: String,
+        statusColor: NSColor,
+        onSend: (() -> Void)?,
+        onDelete: (() -> Void)?
+    ) -> NSView {
+        let card = NSView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        card.layer?.cornerRadius = 10
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let iconLabel = NSTextField(labelWithString: icon)
+        iconLabel.font = .systemFont(ofSize: 26)
+
+        let titleField = NSTextField(labelWithString: title)
+        titleField.font = .boldSystemFont(ofSize: 14)
+
+        let subField = NSTextField(labelWithString: subtitle)
+        subField.font = .systemFont(ofSize: 12)
+        subField.textColor = .secondaryLabelColor
+
+        let badge = NSTextField(labelWithString: statusText)
+        badge.font = .boldSystemFont(ofSize: 11)
+        badge.textColor = statusColor
+
+        let infoStack = NSStackView(views: [titleField, subField, badge])
+        infoStack.orientation = .vertical
+        infoStack.alignment = .leading
+        infoStack.spacing = 2
+
+        let rowStack = NSStackView(views: [iconLabel, infoStack])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .centerY
+        rowStack.spacing = 12
+
+        card.addSubview(rowStack)
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            rowStack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+        ])
+
+        if let onSend = onSend {
+            let sendBtn = DashboardWindowController.makeButton(title: "📤 Enviar Arquivo", action: nil)
+            let closureHandler = ClosureActionHandler(action: onSend)
+            sendBtn.target = closureHandler
+            sendBtn.action = #selector(ClosureActionHandler.invoke)
+            objc_setAssociatedObject(sendBtn, "closureHandler", closureHandler, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+            card.addSubview(sendBtn)
+            sendBtn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                sendBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                sendBtn.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            ])
+        }
+
+        card.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        return card
+    }
+
+    @objc private func openDownloadsFolder() {
+        guard let info = currentInfo else { return }
+        let url = URL(fileURLWithPath: info.uploadDir)
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func addDeviceManually() {
+        let alert = NSAlert()
+        alert.messageText = "Parear Novo Computador na Rede"
+        alert.informativeText = "Digite o endereço IP, porta e token do outro computador:"
+        alert.addButton(withTitle: "Adicionar")
+        alert.addButton(withTitle: "Cancelar")
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.spacing = 8
+
+        let nameInput = NSTextField(string: "Windows PC")
+        let hostInput = NSTextField(string: "192.168.")
+        let portInput = NSTextField(string: "8787")
+        let tokenInput = NSTextField()
+
+        nameInput.placeholderString = "Nome (ex: Windows PC)"
+        hostInput.placeholderString = "IP (ex: 192.168.0.150)"
+        portInput.placeholderString = "Porta (8787)"
+        tokenInput.placeholderString = "Token do outro computador"
+
+        stack.addArrangedSubview(nameInput)
+        stack.addArrangedSubview(hostInput)
+        stack.addArrangedSubview(portInput)
+        stack.addArrangedSubview(tokenInput)
+        stack.frame = NSRect(x: 0, y: 0, width: 280, height: 120)
+
+        alert.accessoryView = stack
+        if alert.runModal() == .alertFirstButtonReturn {
+            let name = nameInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let host = hostInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let port = Int(portInput.stringValue) ?? 8787
+            let token = tokenInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !host.isEmpty && !token.isEmpty {
+                syncManualPeer(name: name, host: host, port: port, token: token)
+            }
+        }
+    }
+
+    private func syncManualPeer(name: String, host: String, port: Int, token: String) {
+        guard let info = currentInfo, let url = URL(string: "http://127.0.0.1:\(info.port)/api/peers/sync") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(info.token, forHTTPHeaderField: "X-Auth-Token")
+
+        let peerData: [[String: Any]] = [[
+            "Id": token,
+            "Name": name,
+            "Platform": "windows",
+            "Host": host,
+            "Port": port,
+            "Token": token
+        ]]
+
+        request.httpBody = try? JSONSerialization.data(withJSONObject: peerData)
+        URLSession.shared.dataTask(with: request) { [weak self] _, _, _ in
+            DispatchQueue.main.async {
+                self?.refresh(nil)
+            }
+        }.resume()
     }
 
     @objc private func copyToken(_ sender: Any?) {
@@ -92,16 +499,23 @@ private final class PairingWindowController: NSWindowController {
     private func copy(text: String, status: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        statusField.stringValue = status
+        pairingStatusField.stringValue = status
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
     }
 
     private func buildWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
-        window.title = "BFS Remote"
+        window.title = "BFS Remote — Central de Controle e Arquivos"
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -109,63 +523,262 @@ private final class PairingWindowController: NSWindowController {
         contentView.translatesAutoresizingMaskIntoConstraints = false
         window.contentView = contentView
 
-        qrImageView.translatesAutoresizingMaskIntoConstraints = false
-        qrImageView.imageScaling = .scaleProportionallyUpOrDown
-        qrImageView.wantsLayer = true
-        qrImageView.layer?.backgroundColor = NSColor.white.cgColor
-        qrImageView.layer?.cornerRadius = 16
+        // Header
+        headerTitle.font = .boldSystemFont(ofSize: 18)
+        headerSubtitle.font = .systemFont(ofSize: 12)
+        headerSubtitle.textColor = .secondaryLabelColor
 
-        let refreshButton = PairingWindowController.makeButton(title: "Atualizar", action: #selector(refresh(_:)))
-        let copyTokenButton = PairingWindowController.makeButton(title: "Copiar token", action: #selector(copyToken(_:)))
-        let copyConnectionButton = PairingWindowController.makeButton(title: "Copiar string", action: #selector(copyConnection(_:)))
+        let openFolderBtn = DashboardWindowController.makeButton(title: "📂 Abrir Downloads", action: #selector(openDownloadsFolder))
 
-        let buttons = NSStackView(views: [refreshButton, copyTokenButton, copyConnectionButton])
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-        buttons.orientation = NSUserInterfaceLayoutOrientation.horizontal
-        buttons.alignment = NSLayoutConstraint.Attribute.centerY
-        buttons.distribution = NSStackView.Distribution.fillEqually
-        buttons.spacing = 10
+        let headerTextStack = NSStackView(views: [headerTitle, headerSubtitle])
+        headerTextStack.orientation = .vertical
+        headerTextStack.alignment = .leading
+        headerTextStack.spacing = 2
 
-        let stack = NSStackView(views: [
-            PairingWindowController.makeSection(title: "Maquina", valueView: machineField),
-            PairingWindowController.makeSection(title: "Endereco", valueView: addressField),
-            PairingWindowController.makeSection(title: "QR code", valueView: qrImageView),
-            PairingWindowController.makeSection(title: "Token", valueView: tokenField),
-            PairingWindowController.makeSection(title: "Connection string", valueView: connectionField),
-            PairingWindowController.makeSection(title: "Android emulator", valueView: androidField),
-            PairingWindowController.makeSection(title: "iOS simulator", valueView: iosField),
-        ])
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
+        let headerStack = NSStackView(views: [headerTextStack, openFolderBtn])
+        headerStack.orientation = .horizontal
+        headerStack.alignment = .centerY
+        headerStack.distribution = .equalSpacing
 
-        statusField.translatesAutoresizingMaskIntoConstraints = false
-        statusField.alignment = .center
+        // Tabs Segmented Control
+        segmentedControl.selectedSegment = 0
 
-        contentView.addSubview(stack)
-        contentView.addSubview(buttons)
-        contentView.addSubview(statusField)
+        // Build Tab Views
+        buildDevicesTabView()
+        buildTransferTabView()
+        buildPairingTabView()
+
+        tabContainer.addSubview(devicesView)
+        tabContainer.addSubview(transferView)
+        tabContainer.addSubview(pairingView)
+
+        devicesView.translatesAutoresizingMaskIntoConstraints = false
+        transferView.translatesAutoresizingMaskIntoConstraints = false
+        pairingView.translatesAutoresizingMaskIntoConstraints = false
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 20),
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            devicesView.topAnchor.constraint(equalTo: tabContainer.topAnchor),
+            devicesView.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
+            devicesView.trailingAnchor.constraint(equalTo: tabContainer.trailingAnchor),
+            devicesView.bottomAnchor.constraint(equalTo: tabContainer.bottomAnchor),
 
-            qrImageView.widthAnchor.constraint(equalToConstant: 260),
-            qrImageView.heightAnchor.constraint(equalToConstant: 260),
+            transferView.topAnchor.constraint(equalTo: tabContainer.topAnchor),
+            transferView.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
+            transferView.trailingAnchor.constraint(equalTo: tabContainer.trailingAnchor),
+            transferView.bottomAnchor.constraint(equalTo: tabContainer.bottomAnchor),
 
-            buttons.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 16),
-            buttons.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            buttons.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            pairingView.topAnchor.constraint(equalTo: tabContainer.topAnchor),
+            pairingView.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
+            pairingView.trailingAnchor.constraint(equalTo: tabContainer.trailingAnchor),
+            pairingView.bottomAnchor.constraint(equalTo: tabContainer.bottomAnchor),
+        ])
 
-            statusField.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
-            statusField.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            statusField.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-            statusField.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -20),
+        transferView.isHidden = true
+        pairingView.isHidden = true
+
+        contentView.addSubview(headerStack)
+        contentView.addSubview(segmentedControl)
+        contentView.addSubview(tabContainer)
+
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        segmentedControl.translatesAutoresizingMaskIntoConstraints = false
+        tabContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            headerStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 18),
+            headerStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            headerStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+
+            segmentedControl.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 14),
+            segmentedControl.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            segmentedControl.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            segmentedControl.heightAnchor.constraint(equalToConstant: 28),
+
+            tabContainer.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor, constant: 16),
+            tabContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            tabContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            tabContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -18),
         ])
 
         return window
+    }
+
+    private func buildDevicesTabView() {
+        devicesStack.orientation = .vertical
+        devicesStack.alignment = .leading
+        devicesStack.spacing = 10
+        devicesStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.documentView = devicesStack
+        scrollView.drawsBackground = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        let refreshBtn = DashboardWindowController.makeButton(title: "🔄 Atualizar", action: #selector(refresh(_:)))
+        let addBtn = DashboardWindowController.makeButton(title: "+ Adicionar Manualmente", action: #selector(addDeviceManually))
+
+        let bottomStack = NSStackView(views: [refreshBtn, addBtn])
+        bottomStack.orientation = .horizontal
+        bottomStack.spacing = 10
+        bottomStack.translatesAutoresizingMaskIntoConstraints = false
+
+        devicesView.addSubview(scrollView)
+        devicesView.addSubview(bottomStack)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: devicesView.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: devicesView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: devicesView.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomStack.topAnchor, constant: -12),
+
+            devicesStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -16),
+
+            bottomStack.leadingAnchor.constraint(equalTo: devicesView.leadingAnchor),
+            bottomStack.trailingAnchor.constraint(equalTo: devicesView.trailingAnchor),
+            bottomStack.bottomAnchor.constraint(equalTo: devicesView.bottomAnchor),
+        ])
+    }
+
+    private func buildTransferTabView() {
+        let destLabel = DashboardWindowController.makeLabel(fontSize: 13, color: .labelColor)
+        destLabel.stringValue = "Enviar arquivo para:"
+        destLabel.font = .boldSystemFont(ofSize: 13)
+
+        let targetRow = NSStackView(views: [destLabel, targetPeerPopup])
+        targetRow.orientation = .horizontal
+        targetRow.alignment = .centerY
+        targetRow.spacing = 8
+
+        // Drag Drop Zone Setup
+        let dropIcon = NSTextField(labelWithString: "☁️")
+        dropIcon.font = .systemFont(ofSize: 42)
+        dropIcon.alignment = .center
+
+        let dropMain = NSTextField(labelWithString: "Arraste arquivos aqui")
+        dropMain.font = .boldSystemFont(ofSize: 16)
+        dropMain.alignment = .center
+
+        let dropSub = NSTextField(labelWithString: "Solte arquivos do Finder para enviar diretamente ao destino selecionado.")
+        dropSub.font = .systemFont(ofSize: 12)
+        dropSub.textColor = .secondaryLabelColor
+        dropSub.alignment = .center
+
+        let dropInnerStack = NSStackView(views: [dropIcon, dropMain, dropSub])
+        dropInnerStack.orientation = .vertical
+        dropInnerStack.alignment = .centerX
+        dropInnerStack.spacing = 6
+        dropInnerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        transferDropZone.addSubview(dropInnerStack)
+        transferDropZone.onFilesDropped = { [weak self] urls in
+            guard let self = self, let peer = self.getSelectedPeer() else {
+                self?.showAlert(title: "Destino inválido", message: "Selecione um computador de destino antes de enviar.")
+                return
+            }
+            for url in urls {
+                self.uploadFile(url: url, targetHost: peer.host ?? "", targetPort: peer.port ?? 8787, targetToken: peer.token ?? "", peerName: peer.name ?? "Destino")
+            }
+        }
+
+        let pickFileBtn = DashboardWindowController.makeButton(title: "📁 Escolher Arquivo do Mac...", action: #selector(chooseFilesForTransfer))
+
+        transferProgressBar.isIndeterminate = true
+        transferProgressBar.isHidden = true
+        transferProgressBar.style = .bar
+
+        transferStatusLabel.font = .systemFont(ofSize: 12)
+        transferStatusLabel.textColor = .secondaryLabelColor
+        transferStatusLabel.alignment = .center
+
+        let stack = NSStackView(views: [targetRow, transferDropZone, pickFileBtn, transferProgressBar, transferStatusLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        transferView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: transferView.topAnchor, constant: 8),
+            stack.leadingAnchor.constraint(equalTo: transferView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: transferView.trailingAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: transferView.bottomAnchor),
+
+            targetRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            transferDropZone.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            transferDropZone.heightAnchor.constraint(equalToConstant: 220),
+
+            dropInnerStack.centerXAnchor.constraint(equalTo: transferDropZone.centerXAnchor),
+            dropInnerStack.centerYAnchor.constraint(equalTo: transferDropZone.centerYAnchor),
+
+            pickFileBtn.widthAnchor.constraint(equalToConstant: 240),
+            transferProgressBar.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
+        ])
+    }
+
+    private func buildPairingTabView() {
+        qrImageView.imageScaling = .scaleProportionallyUpOrDown
+        qrImageView.wantsLayer = true
+        qrImageView.layer?.backgroundColor = NSColor.white.cgColor
+        qrImageView.layer?.cornerRadius = 14
+
+        let refreshButton = DashboardWindowController.makeButton(title: "Atualizar", action: #selector(refresh(_:)))
+        let copyTokenButton = DashboardWindowController.makeButton(title: "Copiar token", action: #selector(copyToken(_:)))
+        let copyConnectionButton = DashboardWindowController.makeButton(title: "Copiar string", action: #selector(copyConnection(_:)))
+
+        let buttons = NSStackView(views: [refreshButton, copyTokenButton, copyConnectionButton])
+        buttons.orientation = .horizontal
+        buttons.distribution = .fillEqually
+        buttons.spacing = 10
+
+        let stack = NSStackView(views: [
+            DashboardWindowController.makeSection(title: "Maquina", valueView: machineField),
+            DashboardWindowController.makeSection(title: "Endereco", valueView: addressField),
+            DashboardWindowController.makeSection(title: "QR code", valueView: qrImageView),
+            DashboardWindowController.makeSection(title: "Token", valueView: tokenField),
+            DashboardWindowController.makeSection(title: "Connection string", valueView: connectionField),
+            DashboardWindowController.makeSection(title: "Android emulator", valueView: androidField),
+            DashboardWindowController.makeSection(title: "iOS simulator", valueView: iosField),
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        pairingStatusField.alignment = .center
+
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.documentView = stack
+        scrollView.drawsBackground = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        pairingView.addSubview(scrollView)
+        pairingView.addSubview(buttons)
+        pairingView.addSubview(pairingStatusField)
+
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        pairingStatusField.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: pairingView.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: pairingView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: pairingView.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -10),
+
+            stack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -16),
+            qrImageView.widthAnchor.constraint(equalToConstant: 220),
+            qrImageView.heightAnchor.constraint(equalToConstant: 220),
+
+            buttons.leadingAnchor.constraint(equalTo: pairingView.leadingAnchor),
+            buttons.trailingAnchor.constraint(equalTo: pairingView.trailingAnchor),
+            buttons.bottomAnchor.constraint(equalTo: pairingStatusField.topAnchor, constant: -8),
+
+            pairingStatusField.leadingAnchor.constraint(equalTo: pairingView.leadingAnchor),
+            pairingStatusField.trailingAnchor.constraint(equalTo: pairingView.trailingAnchor),
+            pairingStatusField.bottomAnchor.constraint(equalTo: pairingView.bottomAnchor),
+        ])
     }
 
     private func makeQrImage(from text: String) -> NSImage? {
@@ -174,14 +787,14 @@ private final class PairingWindowController: NSWindowController {
         filter.message = data
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         let rep = NSCIImageRep(ciImage: scaled)
         let image = NSImage(size: rep.size)
         image.addRepresentation(rep)
         return image
     }
 
-    private static func makeButton(title: String, action: Selector) -> NSButton {
+    private static func makeButton(title: String, action: Selector?) -> NSButton {
         let button = NSButton(title: title, target: nil, action: action)
         button.bezelStyle = .rounded
         return button
@@ -215,8 +828,18 @@ private final class PairingWindowController: NSWindowController {
         let stack = NSStackView(views: [titleLabel, valueView])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
+        stack.spacing = 4
         return stack
+    }
+}
+
+private final class ClosureActionHandler: NSObject {
+    private let action: () -> Void
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+    @objc func invoke() {
+        action()
     }
 }
 
@@ -822,7 +1445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var remoteControlItem: NSMenuItem?
     private let remoteControl = RemoteControlBridge()
-    private lazy var pairingWindow = PairingWindowController(loadInfo: loadPairingInfo)
+    private lazy var dashboardWindow = DashboardWindowController(loadInfo: loadPairingInfo)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -841,7 +1464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
 
         menu.addItem(
-            withTitle: "Mostrar pareamento",
+            withTitle: "Abrir Painel BFS Remote",
             action: #selector(showPairing(_:)),
             keyEquivalent: ""
         )
@@ -883,7 +1506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showPairing(_ sender: Any?) {
-        pairingWindow.showWindowAndActivate()
+        dashboardWindow.showWindowAndActivate()
     }
 
     @objc private func copyConnection(_ sender: Any?) {
@@ -924,10 +1547,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             machineName: machineName,
             host: localIPv4(),
             port: config.port,
-            token: config.token)
+            token: config.token,
+            uploadDir: config.uploadDir)
     }
 
-    private func readConfig() -> (token: String, port: Int)? {
+    private func readConfig() -> (token: String, port: Int, uploadDir: String)? {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/BFSRemoteAgent/config.json")
 
@@ -945,9 +1569,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (json["port"] as? Int) ??
             Int((json["port"] as? String) ?? "") ??
             8787
+        let uploadDir = (json["UploadDir"] as? String) ?? (json["uploadDir"] as? String) ?? (FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path)
 
         guard !token.isEmpty else { return nil }
-        return (token, port)
+        return (token, port, uploadDir)
     }
 
     private func localIPv4() -> String {

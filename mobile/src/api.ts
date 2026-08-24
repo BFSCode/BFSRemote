@@ -165,4 +165,20 @@ export class AgentClient {
       `/api/files/delete?name=${encodeURIComponent(fileName)}`,
       { method: "DELETE" }
     );
+
+  // ----- Mesh Peers Sync -----
+  syncPeers = (peers: import("./types").SavedDevice[]): Promise<{ peers: any[] }> => {
+    const mapped = peers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      platform: p.platform,
+      host: p.connection.host,
+      port: p.connection.port,
+      token: p.connection.token,
+    }));
+    return this.request<{ peers: any[] }>("/api/peers/sync", {
+      method: "POST",
+      body: JSON.stringify(mapped),
+    });
+  };
 }

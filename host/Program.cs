@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using BFSRemote.Host;
 using BFSRemote.Host.Audio;
 using BFSRemote.Host.Input;
@@ -62,6 +63,9 @@ if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
 var app = builder.Build();
 
 string machineName = Environment.MachineName;
+IReadOnlyList<string> localIps = ConnectionQr.GetLocalIPv4Candidates();
+string localIp = localIps[0];
+
 
 // ----- Auth middleware: every /api route except discovery/QR needs the token -----
 app.Use(async (context, next) =>
@@ -336,6 +340,188 @@ app.MapDelete("/api/files/delete", (string? name) =>
     }
 });
 
+// ----- Mesh Peers Sync -----
+app.MapPost("/api/peers/sync", async (HttpRequest request) =>
+{
+    try
+    {
+        using var reader = new StreamReader(request.Body);
+        string json = await reader.ReadToEndAsync();
+        var incomingPeers = JsonSerializer.Deserialize<List<MeshPeer>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        if (incomingPeers is null || incomingPeers.Count == 0)
+        {
+            return Results.Json(new { peers = config.Peers });
+        }
+
+        foreach (var incoming in incomingPeers)
+        {
+            if (string.IsNullOrWhiteSpace(incoming.Host) || string.IsNullOrWhiteSpace(incoming.Token))
+                continue;
+            // Ignore self
+            if (incoming.Token == config.Token || incoming.Host == localIp || localIps.Contains(incoming.Host))
+                continue;
+
+            var existing = config.Peers.FirstOrDefault(p => p.Id == incoming.Id || (p.Host == incoming.Host && p.Port == incoming.Port));
+            if (existing is not null)
+            {
+                existing.Name = incoming.Name;
+                existing.Platform = incoming.Platform;
+                existing.Host = incoming.Host;
+                existing.Port = incoming.Port;
+                existing.Token = incoming.Token;
+                existing.LastSeenAt = DateTime.UtcNow.ToString("o");
+            }
+            else
+            {
+                incoming.LastSeenAt = DateTime.UtcNow.ToString("o");
+                config.Peers.Add(incoming);
+            }
+        }
+
+        config.Save();
+        return Results.Json(new { peers = config.Peers });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+// ----- Mesh Peers List with Live Status -----
+app.MapGet("/api/peers", async () =>
+{
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+    var peerStatuses = await Task.WhenAll(config.Peers.Select(async peer =>
+    {
+        bool online = false;
+        try
+        {
+            var res = await http.GetAsync($"http://{peer.Host}:{peer.Port}/api/discover");
+            online = res.IsSuccessStatusCode;
+        }
+        catch
+        {
+            online = false;
+        }
+
+        return new
+        {
+            id = peer.Id,
+            name = peer.Name,
+            platform = peer.Platform,
+            host = peer.Host,
+            port = peer.Port,
+            token = peer.Token,
+            lastSeenAt = peer.LastSeenAt,
+            isOnline = online
+        };
+    }));
+
+    return Results.Json(new
+    {
+        local = new
+        {
+            name = machineName,
+            platform,
+            host = localIp,
+            port = config.Port,
+            token = config.Token,
+            uploadDir = config.UploadDir
+        },
+        peers = peerStatuses
+    });
+});
+
+// ----- Send File Directly to Peer Host -----
+app.MapPost("/api/peers/send-file", async (HttpRequest request) =>
+{
+    string? peerHost = request.Query["host"].FirstOrDefault();
+    string? peerPortStr = request.Query["port"].FirstOrDefault();
+    string? peerToken = request.Query["token"].FirstOrDefault();
+    string? fileName = request.Query["fileName"].FirstOrDefault();
+
+    if (string.IsNullOrWhiteSpace(peerHost) || string.IsNullOrWhiteSpace(peerToken))
+    {
+        // Try looking up by peerId
+        string? peerId = request.Query["peerId"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(peerId))
+        {
+            var peer = config.Peers.FirstOrDefault(p => p.Id == peerId);
+            if (peer is not null)
+            {
+                peerHost = peer.Host;
+                peerPortStr = peer.Port.ToString();
+                peerToken = peer.Token;
+            }
+        }
+    }
+
+    if (string.IsNullOrWhiteSpace(peerHost) || string.IsNullOrWhiteSpace(peerToken))
+    {
+        return Results.BadRequest(new { error = "peer host ou token não especificado" });
+    }
+
+    int targetPort = int.TryParse(peerPortStr, out int p) ? p : 8787;
+
+    Stream? fileStream = null;
+    string safeName = "arquivo";
+
+    if (request.HasFormContentType)
+    {
+        var form = await request.ReadFormAsync();
+        var file = form.Files["file"] ?? form.Files.FirstOrDefault();
+        if (file is not null)
+        {
+            safeName = Path.GetFileName(form["fileName"].FirstOrDefault() ?? file.FileName);
+            fileStream = file.OpenReadStream();
+        }
+    }
+    else if (!string.IsNullOrWhiteSpace(fileName))
+    {
+        safeName = Path.GetFileName(fileName);
+        string localPath = Path.Combine(config.UploadDir, safeName);
+        if (File.Exists(localPath))
+        {
+            fileStream = File.OpenRead(localPath);
+        }
+    }
+
+    if (fileStream is null)
+    {
+        return Results.BadRequest(new { error = "nenhum arquivo encontrado para envio" });
+    }
+
+    using (fileStream)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        using var content = new MultipartFormDataContent();
+        using var streamContent = new StreamContent(fileStream);
+        content.Add(streamContent, "file", safeName);
+        content.Add(new StringContent(safeName), "fileName");
+
+        using var msg = new HttpRequestMessage(HttpMethod.Post, $"http://{peerHost}:{targetPort}/api/files/upload")
+        {
+            Content = content
+        };
+        msg.Headers.Add("X-Auth-Token", peerToken);
+
+        try
+        {
+            var response = await client.SendAsync(msg);
+            if (!response.IsSuccessStatusCode)
+            {
+                string err = await response.Content.ReadAsStringAsync();
+                return Results.BadRequest(new { error = $"falha ao enviar para o peer ({response.StatusCode}): {err}" });
+            }
+            return Results.Ok(new { message = "arquivo enviado com sucesso para o peer", fileName = safeName, peer = $"{peerHost}:{targetPort}" });
+        }
+        catch (Exception ex)
+        {
+            return Results.BadRequest(new { error = $"erro de conexão com o peer: {ex.Message}" });
+        }
+    }
+});
+
 // ----- Host self-update -----
 // Accepts a zip file containing the new host binaries.  The zip is extracted
 // next to the running executable, then a detached helper script (update.sh on
@@ -444,8 +630,6 @@ start "" "{exeName}"
     return Results.Json(new { message = "Atualização iniciada. O host será reiniciado em instantes." });
 });
 
-IReadOnlyList<string> localIps = ConnectionQr.GetLocalIPv4Candidates();
-string localIp = localIps[0];
 string qrPayload = ConnectionQr.BuildPayloadJson(localIp, config.Port, config.Token, localIps);
 string connectionString = ConnectionQr.BuildConnectionString(localIp, config.Port, config.Token);
 
