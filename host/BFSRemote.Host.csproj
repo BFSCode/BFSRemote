@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BFSRemote.Host</AssemblyName>
+    <RootNamespace>BFSRemote.Host</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Exclude the Windows tray project (separate WinForms .csproj) -->
+  <ItemGroup>
+    <Compile Remove="tray\**" />
+    <None Remove="tray\**" />
+    <Content Remove="tray\**" />
+    <EmbeddedResource Remove="tray\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,57 @@
+# .NET / C#
+**/bin/
+**/obj/
+host/.local/
+host/Library/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Node / React Native / Expo
+**/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.tsbuildinfo
+
+# Build Artifacts & Installers (Do not track binaries)
+dist/
+output/.build/
+output/BFSRemote-*
+*.exe
+*.dmg
+*.zip
+*.app/
+*.msi
+*.apk
+*.aab
+
+# Keys, Certs, Secrets & Environment
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.pem
+*.pfx
+*.mobileprovision
+.env
+.env*.local
+.env.production
+.env.preview
+.env.development
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
