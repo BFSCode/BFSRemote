@@ -33,13 +33,14 @@ internal static class Program
             string agentPayloadDir = Path.Combine(payloadRoot, "agent");
             string trayPayloadDir = Path.Combine(payloadRoot, "tray");
 
+            StopProcess("BFSRemote.Host");
             StopProcess("BFSRemote.Agent");
             StopProcess("BFSRemote.Tray.Windows");
 
             ReplaceDirectory(agentPayloadDir, agentInstallDir);
             ReplaceDirectory(trayPayloadDir, trayInstallDir);
 
-            string agentExePath = Path.Combine(agentInstallDir, "BFSRemote.Agent.exe");
+            string agentExePath = Path.Combine(agentInstallDir, "BFSRemote.Host.exe");
             string trayExePath = Path.Combine(trayInstallDir, "BFSRemote.Tray.Windows.exe");
 
             RegisterStartup(agentExePath, trayExePath);
